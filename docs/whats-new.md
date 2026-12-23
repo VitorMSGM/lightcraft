@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Read Metadata from File leaves virtual copies alone
+- Photo → Metadata → **Read Metadata from File** no longer replaces a virtual copy's rating, flag, label, metadata
+  and develop settings with what its original's XMP file says. A copy's settings live only in the library, so it is
+  not read, as it is not saved: the message counts the photos that couldn't be read and gives the reason, and the
+  originals in the same selection are read as before.
+
 ### Slideshow export says when it left photos out
 - When a photo can't be prepared for a slideshow export (for example its Denoise model is no longer installed), the
   message at the end now counts it as skipped, as it does for a photo whose file is missing. Before, the export
