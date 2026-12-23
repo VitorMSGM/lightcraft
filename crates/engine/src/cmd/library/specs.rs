@@ -957,12 +957,39 @@ pub fn specs() -> Vec<CommandSpec> {
             "Empty Recently Deleted",
             ["Photo"],
             None,
-            "{} → {deleted, filesKept, keptPaths} — removes every photo in Recently Deleted from the library. All files stay on disk. keptPaths lists, sorted, the distinct recorded source paths no remaining photo uses, including unavailable paths. filesKept counts them.",
+            "{files?: keep|trash, noTrash?: keep|delete, retryOf?: string} → {deleted, filesKept, keptPaths} — removes every photo in Recently Deleted from the library by default. All files stay on disk unless files is \"trash\". keptPaths lists, sorted, the distinct recorded source paths no remaining photo uses, including unavailable paths. filesKept counts them. With files: \"trash\", use the same file handling and result as photo.trashFiles, with deleted equal to removed. A direct call with files: \"trash\" and noTrash: \"delete\" targets the whole bin; where the system cannot tell in advance that a disk has no Trash (as on Linux), that first call erases nothing and returns the photos in noTrash with a retryOf, and erasing needs a second call with that report. To retry a report, also pass its retryOf to target only its photos still in Recently Deleted. An empty Recently Deleted returns zero counts and an empty keptPaths list for a direct call.",
             always,
-            |s, _| {
-                let (ids, files_kept) = recently_deleted_files(&s.catalog);
+            |s, p| {
+                use crate::cmd::trash::{NoTrash, recently_deleted_retry_ids, trash_files};
+
+                const C: &str = "library.emptyRecentlyDeleted";
+                let params = p.as_object().ok_or_else(|| bad(C, "expected an object"))?;
+                if let Some(key) = params.keys().find(|key| !matches!(key.as_str(), "files" | "noTrash" | "retryOf")) {
+                    return Err(bad(C, format!("unknown parameter `{key}`")));
+                }
+                let trash = match p.get("files").filter(|v| !v.is_null()).map(Value::as_str) {
+                    None | Some(Some("keep")) => false,
+                    Some(Some("trash")) => true,
+                    _ => return Err(bad(C, "`files` is \"keep\" (the default) or \"trash\"")),
+                };
+                let no_trash = NoTrash::read(p, C)?;
+                let (ids, files_kept) = if let NoTrash::Retry(report) = no_trash {
+                    if !trash {
+                        return Err(bad(C, "`retryOf` requires `files: \"trash\"`"));
+                    }
+                    (recently_deleted_retry_ids(s, report, C)?, Vec::new())
+                } else if trash {
+                    (s.catalog.photos().filter(|p| p.deleted).map(|p| p.id).collect(), Vec::new())
+                } else {
+                    recently_deleted_files(&s.catalog)
+                };
                 if ids.is_empty() {
                     return Ok(json!({"deleted": 0, "filesKept": 0, "keptPaths": []}));
+                }
+                if trash {
+                    let mut result = trash_files(s, &ids, no_trash, C)?;
+                    result["deleted"] = result["removed"].clone();
+                    return Ok(result);
                 }
                 let op = s.catalog.delete_photos_permanently_ops(&ids);
                 s.commit("Empty Recently Deleted", op)?;
@@ -998,6 +1025,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
                     };
                     let targets = s.targets(p)?;
+                    if targets.is_empty() {
+                        has_selection(s).map_err(|why| crate::EngineError::Disabled("photo.setMeta".into(), why))?;
+                    }
                     // GPS: "lat, lon" (decimal or 51°30'26"N 0°7'39"W), [lat, lon], or null / "" to clear
                     let gps: Option<Option<(f64, f64)>> = match p.get("gps") {
                         None => None,
@@ -1093,13 +1123,16 @@ pub fn specs() -> Vec<CommandSpec> {
                         ops.push(Op::SetMeta { id, meta: Box::new(m) });
                     }
                     let n = ops.len();
+                    if n == 0 {
+                        return Ok(json!({"changed": 0}));
+                    }
                     s.commit("Edit Info", Op::Batch { ops })?;
                     // marked once the commit landed (a refused one marks nothing)
                     s.own_gps(owned);
                     // keywords just added become the Recent Keywords set
                     let added: Vec<String> =
                         strs("addKeywords").unwrap_or_default().into_iter().chain(strs("keywords").unwrap_or_default()).collect();
-                    if n > 0 && !added.is_empty() {
+                    if !added.is_empty() {
                         crate::cmd::keywords::note_recent(s, &added);
                     }
                     Ok(json!({"changed": n}))
@@ -1996,6 +2029,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("library.clearPreviews", "Discard Preview Cache", ["File"], None, "{}", always, |s, _| {
             s.media.rendered.clear();
             s.media.clear_sources();
+            s.forget_preview_sizes();
             ok()
         }),
     ]

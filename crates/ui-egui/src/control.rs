@@ -4,6 +4,7 @@
 //! - `engine.execute {command, params}` / `ui.menu.invoke`: run any engine or UI command
 //! - `engine.executeWithFileTypes {command, params}`: `engine.execute` for a catalog import with
 //!   `fileTypes` or an inspection with `typesOnly` (an older app refuses it instead of ignoring them)
+//! - `engine.executeWithTrash {command, params}`: Empty Recently Deleted with explicit file options
 //! - `engine.commands`: engine + UI commands with enablement
 //! - `ui.inspect`: UI state, panels, view, canvas/image rects, perf
 //! - `ui.widgets {filter?}`: every registered widget id → rect (sliders, buttons, thumbnails…)
@@ -415,12 +416,14 @@ pub(crate) fn widget_target_visible(ctx: &egui::Context, hit: Option<crate::widg
     top_modal == at_layer && !above_modal
 }
 
-/// Older hosts reject the file types method before dispatch, so they cannot
-/// silently ignore a selection and import every file instead.
+/// Older hosts reject these methods before dispatch, so they cannot silently ignore file options.
 fn command_request(req: &ControlRequest) -> Result<(&str, Value), &'static str> {
     let p = &req.params;
     let id = p["command"].as_str().or_else(|| p["id"].as_str()).ok_or("missing `command`")?;
     let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+    if req.method == "engine.executeWithTrash" && (id != "library.emptyRecentlyDeleted" || params["files"] != "trash") {
+        return Err("expected library.emptyRecentlyDeleted with files set to trash");
+    }
     if req.method == "engine.executeWithFileTypes" {
         match id {
             "library.importLightroom" | "file.importLightroom" if params.get("fileTypes").is_some() => {}
@@ -469,8 +472,8 @@ fn ui_set_refusal(app: &LightcraftApp, u: &crate::UiState) -> Option<String> {
     None
 }
 
-/// Engine commands that look at every photo's file or the other drives run on a worker thread and are answered when
-/// done, not by holding this thread: `None` when `id` is not one of them (or is asked in a way that runs inline).
+/// Engine commands that look at every photo's file or the other drives, or wait for the GPU device (`app.gpu`), run on
+/// a worker thread and are answered when done, not by holding this thread: `None` when `id` is not one of them (or is asked in a way that runs inline).
 fn on_worker(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: &Value, req: &ControlRequest) -> Option<Outcome> {
     if id == "library.missing" {
         // looks at every photo's file: on a worker thread, answered when it is done
@@ -500,6 +503,25 @@ fn on_worker(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: &Va
         ctx.request_repaint();
         return Some(started);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "app.gpu" && params.get("wait").and_then(Value::as_bool) != Some(false) {
+        // a device that is not there yet is waited for (up to 15 s) off this thread: the request is
+        // answered when the wait ends, not by holding the window
+        if let Some(on) = params.get("enabled").and_then(Value::as_bool) {
+            lightcraft_engine::gpu::set_enabled(on);
+        }
+        if lightcraft_engine::gpu::enabled() && !lightcraft_engine::gpu::ready() {
+            lightcraft_engine::gpu::warm_up();
+            let reply = req.reply.clone();
+            let spawned = std::thread::Builder::new().name("lc-gpu-status".into()).spawn(move || {
+                // (a caller that gave up has no one to send to)
+                let _ = reply.send(success(lightcraft_engine::cmd::gpu_status(true)));
+            });
+            if spawned.is_ok() {
+                return Some(Outcome::Later);
+            }
+        }
+    }
     if id == "library.findSimilar" {
         // reads every photo: on a worker thread, answered when it is done
         let started = crate::find_similar::ask(app, params, req.reply.clone());
@@ -507,6 +529,34 @@ fn on_worker(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: &Va
         return Some(started);
     }
     None
+}
+
+/// Run the engine or UI command a request names, answering it at once or, for work that finishes on a worker
+/// thread, when that work ends.
+fn execute(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    let (id, params) = match command_request(req) {
+        Ok(command) => command,
+        Err(why) => return err(why),
+    };
+    if let Some(started) = on_worker(app, ctx, id, &params, req) {
+        return started;
+    }
+    if id == "photo.smartPreview" {
+        let started = smart_preview_status(app, &params, req.reply.clone());
+        ctx.request_repaint();
+        return started;
+    }
+    // a Redo of Convert to DNG that must read the DNG again first is answered when the redo is done or refused,
+    // not with `pending` before the catalog has changed (the task that checks the DNG takes the reply)
+    if id == "edit.redo" {
+        app.tasks.reply_later = Some(req.reply.clone());
+    }
+    let r = app.run(id, params);
+    ctx.request_repaint();
+    if app.tasks.reply_later.take().is_none() && id == "edit.redo" && r.is_ok() {
+        return Outcome::Later;
+    }
+    wrap(r)
 }
 
 /// Dispatch one control request: run engine commands, list menus/widgets, inspect state, queue
@@ -517,23 +567,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let f = |k: &str| p.get(k).and_then(Value::as_f64);
     match req.method.as_str() {
-        "engine.execute" | "ui.menu.invoke" | "command" | "engine.executeWithFileTypes" => {
-            let (id, params) = match command_request(req) {
-                Ok(command) => command,
-                Err(why) => return err(why),
-            };
-            if let Some(started) = on_worker(app, ctx, id, &params, req) {
-                return started;
-            }
-            if id == "photo.smartPreview" {
-                let started = smart_preview_status(app, &params, req.reply.clone());
-                ctx.request_repaint();
-                return started;
-            }
-            let r = app.run(id, params);
-            ctx.request_repaint();
-            wrap(r)
-        }
+        "engine.execute" | "ui.menu.invoke" | "command" | "engine.executeWithFileTypes" | "engine.executeWithTrash" => execute(app, ctx, req),
         "engine.commands" => ok(all_commands(app)),
         "ui.menu.list" => ok(serde_json::to_value(crate::menus::menu_entries(app)).unwrap_or_default()),
         "ui.menu.tree" => {
@@ -588,8 +622,16 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
             };
             let mut v = serde_json::to_value(&app.ui).unwrap_or_default();
             lightcraft_develop::presets::deep_merge(&mut v, p);
+            // a language named here is a choice: it ends the sync with the system's, unless the same request turns it on
+            if p.get("language").is_some()
+                && p.get("followSystemLanguage").is_none()
+                && let Some(fields) = v.as_object_mut()
+            {
+                fields.remove("followSystemLanguage");
+            }
             match serde_json::from_value::<crate::UiState>(v) {
                 Ok(mut u) => {
+                    u.resolve_language();
                     if let Some(refused) = ui_set_refusal(app, &u) {
                         return err(refused);
                     }
@@ -628,6 +670,9 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                         return err(e);
                     }
                     u.toast = app.ui.toast.clone();
+                    // a failing save and the toast that tells of it with something else carry on across a ui.set
+                    u.unsaved_seen = app.ui.unsaved_seen;
+                    u.toast_once_saved = app.ui.toast_once_saved.clone();
                     u.kept_wb_toast = app.ui.kept_wb_toast.clone();
                     u.keep_second_compare(&app.ui);
                     u.metadata_failed_toast = app.ui.metadata_failed_toast.clone();
@@ -784,13 +829,12 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
 /// Shown when an export has nowhere to go (no folder typed or chosen, and no home folder to default to).
 pub const NO_EXPORT_FOLDER: &str = "Choose an export folder first.";
 
-/// Default export folder: `~/Pictures/LightCraft Exports` (`%USERPROFILE%\Pictures\LightCraft Exports`
-/// on Windows, where `HOME` usually isn't set). Empty when no home folder is known.
+/// Default export folder: `LightCraft Exports` in the user's Pictures folder, the one the desktop
+/// names (`lightcraft_engine::library::pictures_folder`; issue #6044), found from `HOME` on Windows
+/// when `USERPROFILE` isn't set. Empty only when there is neither a Pictures folder nor a home
+/// folder: the export then asks for a folder ([`NO_EXPORT_FOLDER`]) instead of writing anywhere.
 pub fn default_export_dir() -> String {
-    let home = if cfg!(windows) { std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) } else { std::env::var_os("HOME") };
-    home.filter(|h| !h.is_empty())
-        .map(|h| std::path::PathBuf::from(h).join("Pictures").join("LightCraft Exports").to_string_lossy().into_owned())
-        .unwrap_or_default()
+    lightcraft_engine::library::pictures_folder().map(|p| p.join("LightCraft Exports").to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// The selection in export order, used for both immediate and deferred exports.
@@ -1302,6 +1346,20 @@ fn ui_set_preserves_lens_lookup_runtime_state() {
     for key in req.params.as_object().unwrap().keys().filter(|key| key.starts_with("lens")) {
         assert!(reply["result"].get(key).is_none(), "serialized runtime field {key}");
     }
+}
+
+#[test]
+fn ui_set_preserves_the_save_toast_state() {
+    let ctx = egui::Context::default();
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::new(), crate::Services::default());
+    app.ui.unsaved_seen = true;
+    app.ui.toast_once_saved = Some(("both".to_string(), "the rest".to_string()));
+
+    let (req, _) = ControlRequest::new("ui.set", json!({ "leftPanel": true }));
+    let Outcome::Done(reply) = handle(&mut app, &ctx, &req) else { panic!("expected a reply") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(app.ui.unsaved_seen);
+    assert_eq!(app.ui.toast_once_saved, Some(("both".to_string(), "the rest".to_string())));
 }
 
 #[cfg(test)]

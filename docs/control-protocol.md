@@ -119,11 +119,12 @@ filmstrip is visible.
 | Method | Params | Result |
 |---|---|---|
 | `engine.execute` (alias `ui.menu.invoke`) | `{command, params?}` | Run any engine or UI command (see `engine.commands`). `develop.beginInteraction` returns `{interaction: number}` (the interaction's serial). Interaction-scoped commands (`develop.set`, `crop.*` drags, `develop.endInteraction`, `develop.cancelInteraction`, and any other command run during an interaction) accept an optional `interaction` integer; when supplied, the engine rejects the request without applying it or ending the live interaction if that serial was replaced (`interaction <n> was replaced by interaction <m>`) or has already ended (`interaction <n> has ended`). Omitting `interaction` keeps the unscoped behaviour. A serial that was never issued is rejected as `unknown interaction <n>`. The check is made by the engine for the commands it runs; the desktop app handles some commands itself (UI commands, and `develop.auto`) without it, so `interaction` has no effect there. |
+| `engine.executeWithTrash` | `{command, params}` | Use for `library.emptyRecentlyDeleted` with `files: "trash"` so older desktops reject the request before removing records. |
 | `engine.executeWithFileTypes` | `{command, params}` | Same as `engine.execute`, only for `library.importLightroom` / `file.importLightroom` with `fileTypes` or `library.inspectLightroom` with `typesOnly`; an older app refuses the method instead of ignoring the option |
 | `engine.commands` | — | Engine + UI commands: id, label, menu, shortcut, params doc, enabled. Engine entries also include `read_only`. UI-only entries omit it; treat missing as an edit. `read_only: true` means the command itself makes no edit, but a call can still advance queued work, such as retrying an earlier save. Internal caches may refresh. |
 | `ui.menu.list` | — | Menu entries (flat: id, label, menu path, shortcut, enabled) |
 | `ui.menu.tree` | — | The menu bar as shown (File … Help): items `{id, params?, label, shortcut?, enabled, checked?}`, separators, submenus — the model behind the native macOS menu bar and the in-window menus |
-| `ui.inspect` | — | UI state, window, `loupe` (`source`, `pending`, `failed` = why its render failed, else `null`, and `region: {full, window, pending}` when a zoomed view also renders the window on screen at no more than 100 % — `full` is the frame it is cut from, `window` its `[x, y, w, h]` — and `regionBefore` for the Before side of a Before/After view), canvas/image rects, `scroll: {grid, filmstrip}` (scroll offsets in points, `null` until drawn), active photo, selection, perf (`frameMs` = layout, `logicMs` = per-frame logic before it, `updateMs` = both, `maxUpdateMs`, `fps`, render queue …, `gpu` = adapter in use, `gpuReason` = why renders don't use the GPU, `gpuFallback` = latest render redone on the CPU and why, `gpuWindowDevice` / `screenTextures` / `mainOnGpu` = renders run on the window's device / can be drawn from the GPU / the loupe shows one now — see `docs/gpu-pipeline.md`, `loupeSteps` = how the loupe showed each photo it was stepped to, measured on the frames it drew: `{steps: [{photo, anyMs, anySource, fullMs, fullSource, sharpMs, dwellMs}], total, current}` — ms from the step to the first frame with anything of the photo, with a full-size picture (`embedded` camera JPEG, `cached` or `render`), and with LightCraft's own render; `dwellMs` is how long it stayed, the latest 256 steps; `total` counts every step finished since launch, a cursor that keeps rising when old steps leave the list; `thumbsMade` = photos given a grid thumbnail since launch (never lowered when old thumbnails are evicted, unlike `thumbTextures`); `previewCache` = the rendered-preview cache: `memEntries` / `memBytes` in memory, the disk cache's `diskHits`, `diskMisses`, `diskWrites` and `diskBudget` (bytes; all `null` without a library on disk), and `loupeEdge` (px, the loupe's longest edge, the size standard previews are built at)), status, memory (bytes per cache, see `library.memory`; plus stage caches — `budgetBytes`, `trimmed`, `sharedSourceBytes` (the one device copy of a big original) — textures, and `thumbnails`: `count`, `bytes`, `budgetBytes` (the bytes, a quarter of the memory budget, past which the grid's thumbnail textures off screen are dropped; those on screen stay over it) and `failed` (the thumbnail failures remembered so the grid doesn't ask for the file every frame; past 1,024 those of photos off screen are dropped)), `export: {running: {total, done, current} \| null, queued, last}` (`queued` = exports waiting their turn; `last` = the latest export's `{files, cancelled, applePhotos, warning}`, or `{files: [], total, cancelled, error, warning}` for a waiting export that could not start), `notices` (the texts of warnings waiting to be shown, e.g. a damaged settings file, a library that was upgraded, or once per session the drive holding the preview cache running low; `noticeHeading` is the English heading of the one on screen, the first of them, e.g. `Settings file problem`, `Library upgraded`, `Drive almost full`, `Map source unavailable`, `null` when none is on screen (a quit prompt is shown before notices, and a low-disk notice of the library open before is not shown); OK = `button:noticeOk`, and the low-drive notice's `button:noticeSettings` opens Settings ▸ Performance), `quitPrompt` (why quitting was stopped: tasks that would be cut short are running — `button:quitAnyway` cancels them and quits, `button:quitCancel` keeps working — or unsaved changes: `button:quitRetry` / `button:quitAnyway` / `button:quitCancel`), `import: {done, total, imported, cancelled} \| null` (an import runs on a worker thread), `tasks` (other background work: `Find Missing Photos`, `Auto Import`), `activity` (every long-running task in flight, same shape as `activity.list` (including tasks waiting in line, which have no row); the activity stack in the top-left corner shows the running ones, and a row appears once its task is 0.5 s old, ids `activity:row:<id>`, ✕ = `activity:cancel:<id>`, `activity:more` expands past 3 rows), `fileDialogs` (commands waiting on a native file dialog, which runs off the UI thread; they run again with the answer when it closes), `copied` (the text the UI last put on the clipboard, `null` until something is copied) |
+| `ui.inspect` | — | UI state, window, `loupe` (`source`, `pending`, `failed` = why its render failed, else `null`, and `region: {full, window, pending}` when a zoomed view also renders the window on screen at no more than 100 % — `full` is the frame it is cut from, `window` its `[x, y, w, h]` — and `regionBefore` for the Before side of a Before/After view), canvas/image rects, `scroll: {grid, filmstrip}` (scroll offsets in points, `null` until drawn), active photo, selection, perf (`frameMs` = layout, `logicMs` = per-frame logic before it, `updateMs` = both, `maxUpdateMs`, `fps`, render queue …, `gpu` = adapter in use, `gpuReason` = why renders don't use the GPU, `gpuFallback` = latest render redone on the CPU and why, `gpuWindowDevice` / `screenTextures` / `mainOnGpu` = renders run on the window's device / can be drawn from the GPU / the loupe shows one now — see `docs/gpu-pipeline.md`, `loupeSteps` = how the loupe showed each photo it was stepped to, measured on the frames it drew: `{steps: [{photo, anyMs, anySource, fullMs, fullSource, sharpMs, dwellMs}], total, current}` — ms from the step to the first frame with anything of the photo, with a full-size picture (`embedded` camera JPEG, `cached` or `render`), and with LightCraft's own render; `dwellMs` is how long it stayed, the latest 256 steps; `total` counts every step finished since launch, a cursor that keeps rising when old steps leave the list; `thumbsMade` = photos given a grid thumbnail since launch (never lowered when old thumbnails are evicted, unlike `thumbTextures`); `previewCache` = the rendered-preview cache: `memEntries` / `memBytes` in memory, the disk cache's `diskHits`, `diskMisses`, `diskWrites` and `diskBudget` (bytes; all `null` without a library on disk), and `loupeEdge` (longest side in pixels, used to check whether existing previews fit. Automatic builds round new views up in 512 px steps between 2048 and 8192 px)), status, memory (bytes per cache, see `library.memory`; plus stage caches — `budgetBytes`, `trimmed`, `sharedSourceBytes` (the one device copy of a big original) — textures, and `thumbnails`: `count`, `bytes`, `budgetBytes` (the bytes, a quarter of the memory budget, past which the grid's thumbnail textures off screen are dropped; those on screen stay over it) and `failed` (the thumbnail failures remembered so the grid doesn't ask for the file every frame; past 1,024 those of photos off screen are dropped)), `export: {running: {total, done, current} \| null, queued, last}` (`queued` = exports waiting their turn; `last` = the latest export's `{files, cancelled, applePhotos, warning}`, or `{files: [], total, cancelled, error, warning}` for a waiting export that could not start), `notices` (the texts of warnings waiting to be shown, e.g. a damaged settings file, a library that was upgraded, or once per session the drive holding the preview cache running low; `noticeHeading` is the English heading of the one on screen, the first of them, e.g. `Settings file problem`, `Library upgraded`, `Drive almost full`, `Map source unavailable`, `null` when none is on screen (a quit prompt is shown before notices, and a low-disk notice of the library open before is not shown); OK = `button:noticeOk`, and the low-drive notice's `button:noticeSettings` opens Settings ▸ Performance), `quitPrompt` (why quitting was stopped: tasks that would be cut short are running — `button:quitAnyway` cancels them and quits, `button:quitCancel` keeps working — or unsaved changes: `button:quitRetry` / `button:quitAnyway` / `button:quitCancel`), `import: {done, total, imported, cancelled} \| null` (an import runs on a worker thread), `tasks` (other background work: `Find Missing Photos`, `Auto Import`), `activity` (every long-running task in flight, same shape as `activity.list` (including tasks waiting in line, which have no row); the activity stack in the top-left corner shows the running ones, and a row appears once its task is 0.5 s old, ids `activity:row:<id>`, ✕ = `activity:cancel:<id>`, `activity:more` expands past 3 rows), `fileDialogs` (commands waiting on a native file dialog, which runs off the UI thread; they run again with the answer when it closes), `copied` (the text the UI last put on the clipboard, `null` until something is copied) |
 | `ui.widgets` | `{filter?}` | On-screen widgets `{id, rect: [x, y, w, h]}` (screen points) |
 | `ui.clickWidget` / `ui.dragWidget` / `ui.hoverWidget` | `{id, count?, button?, fx?, fy?, alt?, shift?, cmd?, ctrl?}` (`button: "right"` right-clicks; `count` is capped at 16; the modifiers are held for the click or drag, e.g. `alt: true` on a sidebar triangle opens or folds the row with all the rows inside it; in Local it folds them and opens the one row) / `{id, fx?, fy?, toX?, toY?, dx?, dy?, steps?, alt?, shift?, cmd?, ctrl?}` (steps are capped at 1000) / `{id, fx?, fy?}` | Real egui input on a widget (hover: the pointer rests on it, e.g. for preset/profile previews). `fx`/`fy` are fractions of the registered rect and may lie outside `[0,1]`; the resulting point must still be inside egui's clipped interaction rect, and a non-finite fraction or resolved point is rejected before any input is queued. Geometry comes from the latest completed layout; if the widget moves before the first event or before a press, or its latest clipped rect no longer contains the point, the request fails with an error instead of clicking another widget or retargeting. A target below an ordinary modal dialog may succeed as a no-op or a backdrop click, because egui routes that input to the dialog; a target covered by a non-modal overlay fails. The blocking library-problem/launch-list window is explicit: its dim takes the modal layer, but a background target fails instead of reporting a no-op success, and only that window's own controls (`button:library…`) pass. Its creation frame is shielded and redrawn with empty input like a prompt's, so background text/pointer input cannot act while the new modal areas settle. A quit prompt or settings notice is a real egui modal scope with a foreground backdrop. Only its own buttons (`button:quit…`, `button:noticeOk`) accept a `ui.clickWidget`; background targets fail, and background keystrokes, text/clipboard input, wheel/zoom input and AccessKit actions are dropped before panels see them. The prompt itself takes Tab/Shift+Tab, Enter/Space on the focused button, and Escape/Enter for the safe default Cancel; AccessKit Focus/Click works when targeted at a prompt button. Its first creation frame (including a Tasks→Unsaved or notice→next-notice transition) is shielded and redrawn with empty input, so a press/release in that frame, or a held press from before it, cannot act underneath it; a synthetic drag already in progress is canceled. Once settled, raw `ui.click`/`ui.drag`/`ui.pointer` and backdrop clicks are still delivered to the prompt backdrop as no-ops, and the prompt's own button clicks work normally. The area/layer check cannot see a different widget covering the point in the same layer. A `ui.clickWidget` whose widget disappears before its release also fails, after canceling the pointer press without a click or drag (the same rules apply when a click spans several host frames) |
 | `ui.revealWidget` | `{id}` | Scrolls a Keyword List row into view: `keywordRow:<keyword>` or one of its controls (`keywordRowToggle:`, `keywordCheck:`, `keywordShow:`). The levels above the keyword open, and the next frame shows the row, so a following `ui.clickWidget` or `ui.hoverWidget` finds it. Only the rows near the view are built and listed in `ui.widgets`, so a script reveals a far row first. Fails, saying why, for any other widget, when the Keyword List is not shown, for a keyword the library does not have, or for one the list's filter leaves out |
@@ -172,6 +173,13 @@ filmstrip is visible.
 | `engine.execute {command: "slideshow.exportStatus"}` | — | The last slideshow export: `{taskId, format, path, running, done, total, cancelled, result?, error?}`; `result` has `pages` (PDF), `files` (JPEG) or `frames`, `samples`, `keyFrames`, `seconds`, `fps`, `container`, `codec: "av1"`, `audio: false` (video), and `skipped` / `warnings` for photos that could not be rendered |
 | `engine.execute {command: "dialog.slideshowExport"}` / `app.slideshowExport` | `{format?}` / `{format, size?, quality?, fps?, container?, fullScreen?, path?}` | View ▸ Slideshow ▸ Export Slideshow…: opens the dialog; `app.slideshowExport` asks for the path with a save dialog when none is given, then starts `slideshow.export` |
 | `app.quit` | — | Close the app |
+
+The White Balance Selector: `develop.wbPick {x, y, size?}` picks at normalized coordinates, `size` being the side
+of the sampled square in pixels of a 2560 px source (odd, 5..101, default 25; scaled to smaller sources, never
+below 5). The read-only `develop.wbSample {x, y, size?}` replies `{size, rgb}`: the side read in the source's
+pixels and the mean R, G, B in percent of those pixels with the current white balance, without exposure or tone.
+`tool.wbOptions {loupe?, size?, autoDismiss?}` sets the loupe, the sample size and whether a pick in the app
+closes the selector, and replies with all three.
 
 White balance (`develop.set` with `wb.temp` / `wb.tint`, `develop.wb`, `develop.wbPick`) is in Kelvin and tint on
 raws with colour matrices — in the file (DNG) or measured for the camera model (`lightcraft_raw::spectral`; issue
@@ -292,6 +300,28 @@ selecting another mask puts it down). A `draw` that is not `true` or `false`, an
 are refused. Esc puts the picked gradient down. `mask.add` and `mask.addComponent` with a `kind` of `linear` or
 `radial` place one without a drag.
 
+### Retrying a Trash request
+
+Both commands immediately move eligible files. If the result lists IDs in `noTrash`, keep the
+accompanying `retryOf` string with that list. After approval, pass both `"noTrash": "delete"` and
+the returned `retryOf` string.
+
+- `photo.trashFiles` uses `ids` first, then `id`, then the current selection (or the active photo
+  if the selection is empty). This order applies with or without `retryOf`. The report limits
+  which targets are allowed. It does not select them. Pass the approved IDs explicitly in `ids`.
+- For `library.emptyRecentlyDeleted`, use `engine.executeWithTrash` with `"files": "trash"`.
+  With `retryOf`, the command targets only reported photos still in Recently Deleted. Without
+  `retryOf`, it targets the entire current bin, including photos added since the report.
+
+A new report for any of the same IDs expires the earlier report. Never drop `retryOf` to bypass
+a stale report error. Review the current originals and obtain new approval if the report expires
+or `changedOriginals` lists a photo.
+
+File moves happen before the catalog journal is durable. After a timeout or interruption, check
+the catalog and the original paths before repeating a request. A new session cannot resume the old
+session's restore queue. Use the system Trash to put back missing originals and XMP sidecars while
+they are still available. Permanent erasure cannot be undone.
+
 ### When the library can't be saved
 
 With a persistent library, every command that changes something is written to the catalog journal (fsynced) before
@@ -300,7 +330,11 @@ it replies. If that write fails (disk full, volume gone, permissions), the comma
 undoable) and stays queued: the next command, and the app's frame loop every couple of seconds, retry the write, so
 nothing is lost once the disk is writable again — unless the app quits first. Meanwhile `ui.inspect` → `unsaved`
 is `{ops, error}` (else `null`), `library.info` reports `unsavedOps` / `unsavedError`, and the top bar's cloud icon
-shows a warning (widget `indicator:unsaved`). Queries and commands that change nothing still succeed. A failed
+shows a warning (widget `indicator:unsaved`). The one exception to `ok: false` is Edit In
+(`photo.editExternal`, `photo.editInExternal`, `photo.editInPhotoCraft`): the copies it made are files the caller
+must learn of, so it replies `ok: true` with them and the save's error as `notSaved` in the result.
+`lightcraft-cli run`, `lightcraft-cli snapshot` and the MCP `command_batch` tool still count that step as failed.
+Queries and commands that change nothing still succeed. A failed
 compaction (snapshot) is not a failed command — the log is kept whole — and only shows in `library.info` →
 `lastError`.
 
@@ -489,12 +523,12 @@ use control ids and ranges from `develop.controls` rather than translated labels
 |---|---|---|
 | Read selection and active photo | `library.state {}` | `selection: {ids, active}`; `active` is `null` when no photo is active |
 | Read photo identity and settings together | `photo.inspect {}` | Active photo's `id`, `develop`, rating, flag and history in one reply |
-| Read a specific photo without selecting it | `photo.inspect {id}` / `develop.get {id}` | Photo details / full develop JSON; omitting `id` reads the active photo |
+| Read a specific photo without selecting it | `photo.inspect {id}` / `develop.get {id}` | Photo details / full develop JSON; omitting `id` reads the active photo. When the profile a photo names can't be rendered with (deleted, or its file missing or damaged), `develop.get` adds `profile.missing: true` and `photo.inspect` adds `develop.profile.missing: true`: the photo keeps the id and renders without the profile |
 | Read global slider metadata and values | `develop.controls {section?}` | Array of `{id, label, section, min, max, default, step, decimals, track, value}` for the active photo |
 | Set absolute slider values | `develop.set {values: {"light.exposure": 0.7}}` | Undoable edit of the active photo; also accepts `{control, value}` |
 | Move a relative control | `develop.adjust {control: "light.exposure", delta: 0.1}` | Adds to the current value, clamped to the control's range |
 | Change photo | `library.select {ids: [photoId]}` / `library.next {}` / `library.previous {}` | Changes the active photo; next/previous follow the current view's order |
-| Undo / redo | `edit.undo {}` / `edit.redo {}` | Restore settings; poll again for feedback |
+| Undo / redo | `edit.undo {}` / `edit.redo {}` | Restore settings; poll again for feedback. A redo of Convert to DNG that must read the DNG again first (always on Windows, elsewhere when the file changed) is answered when the redo is done, with its `{redone}`, or with the error that refused it: the DNG changed, the redo step changed during the check, another library was opened during the check (nothing is redone), or the check failed unexpectedly. A check that takes longer than the 60 s reply limit is answered `timeout` although the redo may still be applied afterwards, so read the state again before repeating it; the window's own Redo answers `{pending: true, checkingDng: true}` and toasts a refusal, another library opened during the check included. The window also toasts a refusal whose control request already stopped waiting |
 
 With Auto Sync enabled, `develop.set` and `develop.adjust` can also change the other selected photos.
 Only changed settings propagate; spot removal, red eye and the rendering process stay per photo.
@@ -517,6 +551,18 @@ Replies use `{id, ok, result}` or `{id, ok: false, error}`. In the photo snapsho
 (6500 = as shot) elsewhere, as described above. Re-read values after edits to reflect the stored result.
 Local mask adjustments are in the photo snapshot's `develop.masks`; use the mask commands from the
 registry (e.g. `mask.adjust`) for those, rather than treating global control values as mask values.
+A photo's renders apply the adjustments of only its first `maxMasks` visible masks that have components: fewer
+the larger the photo, about 22 at 24 MP and 5 at 100 MP. `photo.inspect` and the mask edits that reply with
+`activeMask` return `maxMasks` (`null` while the photo's size is unknown) and `appliedMasks`, the ids of those
+masks, in order. The adjustments of a visible mask with components that is missing from `appliedMasks` are left
+out of the preview and the export; hide, delete or combine others to make room. Lens Blur can still use such a
+mask as its `focus_mask`. Hidden masks and masks without components are not listed either, but take no room.
+`appliedMasks` does not say that a selection is ready: an Object mask with no clicks yet is listed and selects
+nothing. While `maxMasks` is `null`, `appliedMasks` lists every visible mask with components and says nothing about
+the limit: a render still caps by the size of the decoded source, so it can leave out some of them. An export
+enlarged past the photo's own size can apply fewer. `maxMasks` is the limit at the photo's own size, which is
+the export's: a built-in demo photo is drawn afresh at each size, so a preview of one drawn smaller can apply a mask
+that `appliedMasks` omits, though its export does not.
 
 Feedback uses polling: the channel sends replies to requests, with no unsolicited change events.
 Compare successive `photo.inspect` snapshots for photo-id or develop-setting changes, including GUI
@@ -585,6 +631,12 @@ scissor clipping as egui's GPU backends, so the image matches the window (minus 
 - **In the running app:** `{"method": "ui.screenshot", "params": {"path": "a.png", "headless": true}}`.
   The UI is drawn into an offscreen context from the app's logic tick, which keeps running when the
   window is occluded or the display sleeps/locks. Windowed screenshots fall back to this after 2 s.
+  With `--control` or the desktop agent link's `AI-MCP` flag, the renderer keeps CPU pixels from
+  the first upload so a later capture can show photos that have not changed. In `ui.inspect`,
+  `memory.textures.cpuCopyBytes` counts these retained pixels. Opaque thumbnails use three bytes
+  per pixel. Transparent thumbnails and other CPU uploads share the original four-byte pixels.
+  A capture expands only the thumbnails its meshes use and reads GPU-resident views on demand.
+  The counter excludes temporary capture buffers and GPU storage.
 - **Without any app window:** `lightcraft-cli snapshot` runs a whole app session headlessly.
   Photo development also defaults to the CPU, so the initial frames do not discover a GPU adapter
   or load a graphics driver. `LIGHTCRAFT_GPU=1` does not opt snapshots back into GPU rendering.
@@ -615,10 +667,12 @@ one pixel.
   the tiles of a new mask open with `ui.clickWidget` on `button:maskNewToggle`, and the overlay settings with
   `ui.clickWidget` on `button:maskOverlayOptions`). Replies are printed to stdout. A failed request
   (`"ok": false`) does not stop the script — the remaining lines and the final screenshot still
-  run — but the exit status is non-zero when any request failed, as with `run --keep-going`, so
+  run — but the exit status is non-zero when any request failed (an Edit In result with `notSaved` counts
+  as failed), as with `run --keep-going`, so
   CI and nightly runs can judge a snapshot by its exit status. A `ui.screenshot` without
   `path` writes `-o` (then `OUT-2.png`, `OUT-3.png`, …); `ui.settle {timeoutMs?}` waits until no
-  renders are in flight. Each request runs frames until it is answered and its injected input
+  renders are in flight and the background checks of the library's files (the Missing Photos row they add moves
+  the rows below it) are done, within `timeoutMs`; `settled` is false when they are not. Each request runs frames until it is answered and its injected input
   (clicks, keys, drags) has played out. Widget ids for `ui.clickWidget` come from `ui.widgets`
   (e.g. `dropdown:upright`, then `upright:auto` from its menu). A 1600×1000 demo snapshot takes ~1–2 s (debug build).
 

@@ -2,8 +2,9 @@ use super::files::{edit_in, open_log_folder, open_original_in, show_in_finder, s
 use super::ui_commands::{UI_COMMANDS, language_from_command};
 use super::{BeforeAfter, Dialog, LightcraftApp, PickRequest, Picked, RightPanel, Value, ViewMode, Zoom, json, thumb_size_view};
 
-/// A picker tool armed from the Edit panel that outlives panel switches (one click on the photo, then
-/// it ends): closing or switching a panel must not end it.
+/// A picker tool armed from the Edit panel that outlives panel switches (it ends with a pick on the
+/// photo, the White Balance Selector only while Close after a pick is on): closing or switching a panel
+/// must not end it.
 fn picker_alive(tool: &str) -> bool {
     matches!(tool, "wbPicker" | "mixerPicker")
 }
@@ -539,6 +540,7 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
     }
     if let Some(language) = language_from_command(id) {
         app.ui.language = language;
+        app.ui.follow_system_language = false;
         // Immediately, not on the next frame: the reply and anything else run this frame
         // (menus rebuilt from it, toasts) are already in the new language.
         crate::i18n::set_language(app.ui.language);
@@ -1770,6 +1772,31 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             }
             Ok(Value::Null)
         }),
+        "tool.wbOptions" => {
+            // {loupe?, size?, autoDismiss?} sets what is given; replies with all three
+            let (loupe, close) = match (bool_param(id, p, "loupe"), bool_param(id, p, "autoDismiss")) {
+                (Ok(loupe), Ok(close)) => (loupe, close),
+                (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+            };
+            let size = match p.get("size") {
+                None | Some(Value::Null) => None,
+                // a whole number, also as a float such as 25.0, as `develop.wbPick` and `develop.wbSample` read it
+                Some(v) => match v
+                    .as_u64()
+                    .or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0 && *f <= u32::MAX as f64).map(|f| f as u64))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| lightcraft_engine::wb_sample::valid_size(*n))
+                {
+                    Some(n) => Some(n),
+                    None => return Some(Err(format!("{id}: `size` must be an odd whole number from 5 to 101, not {v}"))),
+                },
+            };
+            let settings = &mut app.ui.settings;
+            settings.wb_loupe = loupe.unwrap_or(settings.wb_loupe);
+            settings.wb_sample_size = size.unwrap_or(settings.wb_sample_size());
+            settings.wb_close_after_pick = close.unwrap_or(settings.wb_close_after_pick);
+            Ok(json!({"loupe": settings.wb_loupe, "size": settings.wb_sample_size, "autoDismiss": settings.wb_close_after_pick}))
+        }
         s if s.starts_with("tool.") => {
             let tool = &s["tool.".len()..];
             // a gradient picked for drawing: a bad `draw` or `op` is refused before anything changes (a held stroke
@@ -3358,15 +3385,17 @@ fn file_import_presets_command(app: &mut LightcraftApp, ctx: &egui::Context, id:
     })
 }
 
-/// The `file.importProfiles` command: `.cube` LUTs and `.dcp` camera profiles, alone or in folders (a zip is read for its `.cube` LUTs). A file of
-/// another kind (a preset) is not imported: it is reported as skipped, with the way to import it.
+/// The `file.importProfiles` command: `.cube` LUTs, `.dcp` camera profiles and `.xmp` look profiles, alone or in folders (a zip is read for its
+/// `.cube` LUTs and look profiles). An `.xmp` goes to `profile.import`, which imports a look profile and reports an XMP preset with the way to
+/// import it. A file of another kind (a preset) is not imported: it is reported as skipped, with the way to import it.
 fn file_import_profiles_command(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Result<Value, String> {
     let request = PickRequest::files(Some(crate::i18n::tr("Import Profiles").into()), crate::i18n::tr("Profiles"), crate::pick::PROFILE_EXTENSIONS);
     let paths = match paths_or_pick(app, id, p, request, |s| s.pick_preset_files.as_mut().map(|f| f())) {
         Ok(paths) => paths,
         Err(answer) => return answer,
     };
-    let (profile_paths, others): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| crate::pick::is_profile_path(p));
+    let (profile_paths, others): (Vec<&String>, Vec<&String>) =
+        paths.iter().partition(|p| crate::pick::is_profile_path(p) || crate::pick::is_xmp_path(p));
     let mut news = ImportNews::default();
     for other in &others {
         let name = std::path::Path::new(other.as_str()).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| other.to_string());
@@ -3379,6 +3408,8 @@ fn file_import_profiles_command(app: &mut LightcraftApp, ctx: &egui::Context, id
         news.problems.push(format!("{name}: {why}"));
     }
     let profiles = if profile_paths.is_empty() { Value::Null } else { import_luts(app, &profile_paths, &mut news) };
+    // (no preset half here to say them after)
+    say_profiles(&mut news);
     // a zip or folder is taken as it comes: one without a single profile in it is most likely presets
     let found_nothing = profiles["imported"].as_array().is_some_and(Vec::is_empty) && profiles["failed"].as_array().is_none_or(Vec::is_empty);
     if found_nothing {
